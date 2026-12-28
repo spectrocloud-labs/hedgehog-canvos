@@ -1,0 +1,43 @@
+name: Publish verified CanvOS provider
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'spectrocloud-labs/hedgehog-canvos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TAG: kubeadm-1.35.3-v4.10.22-hedgehog1
+      IMAGE: ghcr.io/spectrocloud-labs/hedgehog-canvos
+      DIGEST: sha256:5165cedea00bfc1f4163906889dafe9a9dd2b59e213d2ba53d74346b06d3ab08
+    steps:
+      - name: Check ORAS and reassemble release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o oras.tgz
+          echo "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  oras.tgz" | sha256sum -c -
+          tar -xzf oras.tgz oras
+          base=https://github.com/spectrocloud-labs/hedgehog-canvos/releases/download/v4.10.22-hedgehog1
+          for part in 01 02; do
+            curl -fsSL --retry 3 "$base/hedgehog-provider.oci.tar.$part" -o "part.$part"
+          done
+          cat part.01 part.02 > image.tar
+          echo "5a494ed1153cb2fb0ca87e11fbf5dcecfede3f8e1811c674e1a428ddaf3caf5e  image.tar" | sha256sum -c -
+          test "$(./oras manifest fetch --oci-layout --descriptor "image.tar:$TAG" | jq -r .digest)" = "$DIGEST"
+      - name: Copy the exact manifest to GHCR and check the destination
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | ./oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap './oras logout ghcr.io' EXIT
+          ./oras cp --from-oci-layout "image.tar:$TAG" "$IMAGE:$TAG"
+          test "$(./oras manifest fetch --descriptor "$IMAGE:$TAG" | jq -r .digest)" = "$DIGEST"
+          echo "Verified $IMAGE:$TAG at $DIGEST" >> "$GITHUB_STEP_SUMMARY"
