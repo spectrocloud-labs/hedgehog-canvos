@@ -1,0 +1,37 @@
+name: Publish Wi-Fi enabled CanvOS provider
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'spectrocloud-labs/hedgehog-canvos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IMAGE: ghcr.io/spectrocloud-labs/hedgehog-canvos:kubeadm-1.35.3-v4.10.22-hedgehog2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Ubuntu packages and build without registry credentials
+        run: |
+          set -euo pipefail
+          mkdir packages
+          while read -r digest path; do
+            file=packages/${path##*/}
+            curl --retry 3 -fsSL "https://archive.ubuntu.com/ubuntu/pool/main/$path" -o "$file"
+            printf '%s  %s\n' "$digest" "$file" | sha256sum -c -
+          done <wifi.lock
+          docker build --network=none -t "$IMAGE" .
+          docker run --network=none --rm --entrypoint /usr/sbin/wpa_supplicant "$IMAGE" -v
+      - name: Publish hedgehog2 only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
